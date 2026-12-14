@@ -1,3 +1,34 @@
+# Figure 4: theoretical PET system costs and multi-criteria analysis (MCA).
+# All parameters are read from data/inputs.xlsx (sheets: parameters,
+# mca_pathways, recycled_pet). Virgin and open-loop emissions are derived
+# from the recycled_pet sheet (largest net baseline; baseline minus PET chips
+# x open-loop reduction).
+
+library(readxl)
+library(dplyr)
+library(tidyr)
+library(tibble)
+library(ggplot2)
+library(plotly)
+library(scales)
+library(patchwork)
+source("R/functions_emissions.R")
+
+par_mca  <- read_parameters()
+pathways <- read_excel(INPUTS, "mca_pathways")
+rpet     <- read_excel(INPUTS, "recycled_pet")
+base_row <- rpet[which.max(rpet$baseline_kg_co2e_per_net), ]   # largest net
+mca_emissions <- c(
+  base_row$baseline_kg_co2e_per_net,
+  base_row$baseline_kg_co2e_per_net - base_row$pet_chips_kg_co2e_per_net * par_mca$mca_open_loop_reduction_pct / 100,
+  pathways$emissions_kg_co2e[3]
+)
+mca_cost  <- pathways$relative_cost
+mca_waste <- pathways$relative_waste
+oil_grid_fine   <- seq(par_mca$oil_multiplier_min, par_mca$oil_multiplier_max, by = par_mca$oil_multiplier_step)
+ratio_grid_fine <- seq(par_mca$rpet_ratio_min, par_mca$rpet_ratio_max, by = par_mca$oil_multiplier_step)
+cat("MCA emissions (kg CO2e/net):", round(mca_emissions, 3), "\n")
+
 # recycling part 2
 # theoretical costs explorations
 
@@ -17,9 +48,9 @@ scenarios <- data.frame(
   ),
 
   # Illustrative values -- replace with your own data
-  emissions = c(3.713, 2.528, 3.00),       # kg CO2e / functional unit
-  cost = c(1.00, 1.15, 1.5),    # $ / functional unit
-  waste = c(1.00, 1.00, 0.10),        # kg waste / functional unit
+  emissions = mca_emissions,       # kg CO2e / functional unit
+  cost = mca_cost,    # $ / functional unit
+  waste = mca_waste,        # kg waste / functional unit
 
   colour = c("#D55E00", "#0072B2", "#009E73")
 )
@@ -224,7 +255,6 @@ scenarios <- data.frame(
 #   "patchwork"
 # ))
 
-library(tidyverse)
 library(plotly)
 library(scales)
 library(patchwork)
@@ -244,23 +274,11 @@ pet <- tibble(
     "Waste fully managed"
   ),
   
-  emissions = c(
-    3.713,  ## highest emissions (Fig 3D)
-    2.528,  ## lowest emissions (Fig 3D)
-    3.000   ## lower emissions (anticipate higher)
-  ),
+  emissions = mca_emissions,
   
-  waste = c(
-    1.00,
-    1.00,
-    0.10   ## vastly reduced with closed loop
-  ),
+  waste = mca_waste,
   
-  cost = c(
-    1.00,  ## slightly cheaper?
-    1.15,
-    1.5
-  )
+  cost = mca_cost
 )
 
 pet
@@ -356,13 +374,9 @@ fig_3d <- plot_ly(
 
 # fig_3d
 
-oil_share <- 0.70
+oil_share <- par_mca$oil_cost_share
 
-oil_price <- seq(
-  0.5,
-  2.0,
-  by = 0.01
-)
+oil_price <- oil_grid_fine
 
 cost_sensitivity <- tibble(
   oil_multiplier = oil_price
@@ -472,17 +486,9 @@ p_cost <- ggplot(
 p_cost
 
 
-oil_grid <- seq(
-  0.5,
-  2.0,
-  by = 0.01
-)
+oil_grid <- oil_grid_fine
 
-ratio_grid <- seq(
-  0.5,
-  1.8,
-  by = 0.01
-)
+ratio_grid <- ratio_grid_fine
 
 sensitivity <- expand_grid(
   oil_multiplier = oil_grid,
@@ -595,8 +601,8 @@ p_heatmap
 
 
 sensitivity_2 <- expand_grid(
-  oil_multiplier = seq(0.5, 2.0, by = 0.01),
-  rPET_ratio = seq(0.5, 1.8, by = 0.01)
+  oil_multiplier = oil_grid_fine,
+  rPET_ratio = ratio_grid_fine
 ) %>%
   
   mutate(
@@ -673,9 +679,9 @@ pet_mca <- pet %>%
   )
 
 # Example stakeholder weighting
-w_emissions <- 0.20
-w_cost      <- 0.60 ## 
-w_waste     <- 0.20
+w_emissions <- par_mca$mca_weight_emissions
+w_cost      <- par_mca$mca_weight_cost ## 
+w_waste     <- par_mca$mca_weight_waste
 
 pet_mca <- pet_mca %>%
   
@@ -768,7 +774,6 @@ combined_figure <- (p_cost | p_heatmap) / p_mca  +
 combined_figure
 
 
-library(tidyverse)
 
 # ---------------------------------------------------------
 # 1. Normalise the three criteria
@@ -791,8 +796,8 @@ pet_mca <- pet %>%
 # ---------------------------------------------------------
 
 weight_grid <- expand_grid(
-  w_emissions = seq(0, 1, by = 0.02),
-  w_waste     = seq(0, 1, by = 0.02)
+  w_emissions = seq(0, 1, by = par_mca$mca_weight_step),
+  w_waste     = seq(0, 1, by = par_mca$mca_weight_step)
 ) %>%
   
   mutate(
@@ -1004,7 +1009,6 @@ closed_loop_heatmap <- mca_scores %>%
 ##
 #############################
 
-library(tidyverse)
 library(scales)
 
 pet <- tibble(
@@ -1014,23 +1018,11 @@ pet <- tibble(
     "Closed-loop rPET"
   ),
 
-  emissions = c(
-    3.713,
-    2.528,
-    3.00
-  ),
+  emissions = mca_emissions,
 
-  waste = c(
-    1.00,
-    1.00,
-    0.10
-  ),
+  waste = mca_waste,
 
-  cost_base = c(
-    1.00,
-    1.15,
-    1.5
-  )
+  cost_base = mca_cost
 )
 
 pet_cols <- c(
@@ -1043,13 +1035,9 @@ pet_cols <- c(
 # OIL PRICE ASSUMPTION
 # ---------------------------------------------------------
 
-oil_share <- 0.70
+oil_share <- par_mca$oil_cost_share
 
-oil_grid <- seq(
-  0.50,
-  2.00,
-  by = 0.02
-)
+oil_grid <- seq(par_mca$oil_multiplier_min, par_mca$oil_multiplier_max, by = par_mca$oil_multiplier_step_mca)
 
 # ---------------------------------------------------------
 # MCA WEIGHT SPACE
@@ -1057,17 +1045,9 @@ oil_grid <- seq(
 
 weight_grid <- expand_grid(
   
-  w_emissions = seq(
-    0,
-    1,
-    by = 0.02
-  ),
+  w_emissions = seq(0, 1, by = par_mca$mca_weight_step),
   
-  w_waste = seq(
-    0,
-    1,
-    by = 0.02
-  )
+  w_waste = seq(0, 1, by = par_mca$mca_weight_step)
   
 ) %>%
   
@@ -1195,12 +1175,7 @@ mca_preference <- mca_data %>%
 # SELECT OIL PRICE SCENARIOS
 # ---------------------------------------------------------
 
-selected_oil <- c(
-  0.50,
-  1.00,
-  1.10,
-  1.30
-)
+selected_oil <- as.numeric(strsplit(as.character(par_mca$oil_multipliers_figure4E), ";")[[1]])
 
 mca_selected <- mca_preference %>%
   
@@ -1351,3 +1326,6 @@ combo_figure = (p_cost | p_heatmap) /
   )
 
 combo_figure
+
+dir.create("outputs/figures", recursive = TRUE, showWarnings = FALSE)
+ggsave("outputs/figures/figure4_mca.png", combo_figure, width = 14, height = 16, dpi = 300)
