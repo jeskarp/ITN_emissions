@@ -6,8 +6,8 @@
 source("R/functions_emissions.R")
 suppressPackageStartupMessages({library(ggplot2); library(patchwork)})
 par <- read_parameters()
-dp <- read.csv("outputs/emissions_by_route.csv") %>%
-  filter(product == par$historical_product) %>%
+dp <- read.csv("outputs/emissions_historical.csv") %>%
+  filter(packaging == par$historical_routes_packaging) %>%
   mutate(Road_fuel = 1000 * road_fuel_t / nets_ordered,
          Road_weight = 1000 * road_tkm_t / nets_ordered,
          ship_freightos = 1000 * sea_freightos_t / nets_ordered,

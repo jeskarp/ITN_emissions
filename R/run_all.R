@@ -5,7 +5,8 @@ scripts <- c(
   "R/fig1_transport_history.R",
   "R/figS1_method_comparison.R",
   "R/fig2_production_recycling.R",
-  "R/fig4_mca.R"
+  "R/fig4_mca.R",
+  "R/tableS_assumptions.R"
 )
 for (s in scripts) {
   message("== ", s)

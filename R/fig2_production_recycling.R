@@ -62,13 +62,18 @@ panD <- ggplot(bot, aes(recycled, kgCO2e_per_net, colour = factor(reduction),
        linetype = "ITN size") + ylab_itn + theme_minimal()
 
 ## ---- E-F: Tsara products delivered on the historical routes ---------------
+## Main transport method (conservative = Freightos sea + tonne-km road).
+cons <- par$main_transport_method == "conservative"
 res <- read.csv("outputs/emissions_by_route.csv") %>%
-  filter(product != par$historical_product)
+  filter(product != par$historical_product) %>%
+  mutate(sea_kg  = 1000 * (if (cons) sea_freightos_t else sea_ccwg_t) / nets_ordered,
+         road_kg = 1000 * (if (cons) road_tkm_t else road_fuel_t) / nets_ordered,
+         transport_kg = sea_kg + road_kg)
 by_product <- res %>%
   group_by(product, size, material) %>%
   summarise(Production = mean(production_kg_per_net),
-            Sea = median(1000 * (sea_freightos_t + sea_ccwg_t) / 2 / nets_ordered),
-            Road = median(1000 * (road_fuel_t + road_tkm_t) / 2 / nets_ordered),
+            Sea = mean(sea_kg),
+            Road = mean(road_kg),
             .groups = "drop") %>%
   pivot_longer(c(Production, Sea, Road), names_to = "Stage", values_to = "kg") %>%
   mutate(Stage = factor(Stage, levels = c("Road", "Sea", "Production")),
@@ -76,16 +81,16 @@ by_product <- res %>%
 panE <- ggplot(by_product, aes(label, kg, fill = Stage)) +
   geom_col(width = 0.8) +
   scale_fill_manual(values = c(Production = "grey70", Sea = "#E69F00", Road = "#0072B2")) +
-  labs(fill = NULL, subtitle = "Median transport across the 58 routes") +
+  labs(fill = NULL, subtitle = "Mean transport across the 58 routes (conservative method)") +
   bar_theme + ylab_itn
 
-panF <- ggplot(res, aes(size, transport_mid_kg_per_net, fill = product)) +
+panF <- ggplot(res, aes(size, transport_kg, fill = product)) +
   geom_boxplot(outlier.size = 0.8) +
   scale_fill_manual(values = c("Tsara Soft" = "#66C2A5", "Tsara Plus" = "#FC8D62",
                                "Tsara Boost" = "#8DA0CB")) +
   labs(x = "ITN size", fill = NULL,
-       y = expression("Transport kg "~CO[2]*"e per ITN (midpoint)"),
-       subtitle = "Same routes and order sizes; capacity depends on material") +
+       y = expression("Transport kg "~CO[2]*"e per ITN"),
+       subtitle = "Same routes and order sizes; capacity depends on material and net size") +
   theme_classic() + theme(axis.text.x = element_text(angle = 30, hjust = 1))
 
 fig2 <- (panA | panB) / (panC | panD) / (panE | panF) +
@@ -95,8 +100,8 @@ ggsave("outputs/figures/figure2_production_recycling.png", fig2, width = 15, hei
 
 write.csv(res %>% group_by(product, size, material, net_weight_kg) %>%
             summarise(production_kg = mean(production_kg_per_net),
-                      transport_median_kg = median(transport_mid_kg_per_net),
-                      transport_min_kg = min(transport_min_kg_per_net),
-                      transport_max_kg = max(transport_max_kg_per_net),
-                      delivered_median_kg = median(total_mid_kg_per_net), .groups = "drop"),
+                      transport_mean_kg = mean(transport_kg),
+                      transport_low_kg = quantile(transport_kg, par$summary_quantile_low),
+                      transport_high_kg = quantile(transport_kg, par$summary_quantile_high),
+                      delivered_mean_kg = production_kg + transport_mean_kg, .groups = "drop"),
           "outputs/tsara_product_comparison.csv", row.names = FALSE)
