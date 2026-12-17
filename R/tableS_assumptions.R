@@ -6,7 +6,9 @@
 source("R/functions_emissions.R")
 inp <- read_inputs()
 p   <- inp$par
-cap <- estimate_container_capacity(INPUTS, p)
+rat <- material_ratios(INPUTS, p)
+cc  <- read_excel(INPUTS, "container_capacity_data") %>% filter(source_id == p$capacity_source)
+ref <- cc %>% filter(material == "polyester", size == p$capacity_reference_size, is.na(inner_bag) | inner_bag)
 mat <- setNames(inp$materials$packing_ratio, inp$materials$material)
 hp  <- read_excel(INPUTS, "historical_products")
 fmt <- function(x, d = 4) trimws(format(signif(x, d), big.mark = ",", scientific = FALSE, drop0trailing = TRUE))
@@ -45,31 +47,36 @@ rows <- list(
     "Individually bagged", "Durability-monitoring campaigns predate the 2022 change to bulk packing",
     P("historical_routes_packaging")),
   c("Nets and packaging", "Container space taken by individual bags",
-    "None (bags add weight only)", "Estimate; no data available", "Not a parameter"),
+    sprintf("None: bulk-packed (unbagged) ITNs fit %s times as many per container as bagged ITNs; bags add weight only", fmt(bulk_packing_factor(INPUTS, p), 3)),
+    "PPPH (personal communication): removing bags does not reduce bale size, and naked nets are stacked more carefully",
+    "parameters: bulk_packing_capacity_factor"),
+  c("Nets and packaging", "Shipped weight of a bale of 50 Tsara ITNs",
+    sprintf("%s-%s kg (bagged); minus 50 x %s kg of bags for bulk packing",
+            fmt(min(cc$bale_weight_kg, na.rm = TRUE)), fmt(max(cc$bale_weight_kg, na.rm = TRUE)), fmt(p$individual_bag_kg)),
+    "PPPH factory data, by product and size; where no bale weight is reported: 50 x ITN weight + bale packaging (+ bags)",
+    "container_capacity_data: bale_weight_kg"),
 
   ## ---- Containers --------------------------------------------------------
   c("Containers", "Container types used",
     "40 ft high-cube containers, with a 20 ft container for the remainder if it fits (otherwise a part-filled 40 ft)",
     "Estimate", "Code: container_plan()"),
-  c("Containers", "Polyester ITNs per 40 ft high-cube container (180 x 160 x 150 cm nets)",
-    sprintf("%s nets", fmt(cap$capacity_40ft, 6)),
-    "Mean across sources (UNHCR, Red Cross, WBMSC), each converted to a 40 ft high-cube and the reference net size",
-    "container_capacity_data; parameters: estimate_container_capacity"),
-  c("Containers", "Polyester ITNs per 20 ft container (180 x 160 x 150 cm nets)",
-    sprintf("%s nets", fmt(cap$capacity_20ft, 6)),
-    sprintf("40 ft high-cube estimate / %s (UNHCR ratio of 40 ft high-cube to 20 ft loads)", fmt(cap$container_ratios[["20DC"]])),
-    "container_capacity_data; parameters: container_ratio_source"),
+  c("Containers", "Tsara ITNs per 20 ft dry container and per 40 ft high-cube container, by product and size",
+    sprintf("Factory loads, e.g. Tsara Soft 180 x 160 x 150 cm: %s (20 ft) and %s (40 ft high-cube)",
+            fmt(ref$nets_per_container[ref$container_type == "20DC"], 6),
+            fmt(ref$nets_per_container[ref$container_type == "40HC"], 6)),
+    "PPPH factory data (standard packing with inner bag); product and size combinations without factory data use the Tsara Soft load at that size x the material ratio",
+    "container_capacity_data (source_id = PPPH); parameters: capacity_source"),
+  c("Containers", "Historical ITNs per container",
+    sprintf("Tsara Soft load at %s cm x the material ratio", p$capacity_reference_size),
+    "Estimate (historical net sizes unknown)", "parameters: capacity_reference_size"),
   c("Containers", "Polyethylene ITNs per polyester ITN in the same container space",
-    fmt(mat[["polyethylene"]], 3),
-    "Mean of same-source pairs: UNHCR 0.58, 0.59, 0.61; WBMSC 0.46",
-    "materials: packing_ratio (polyethylene); container_capacity_data"),
+    fmt(rat$ratio[["polyethylene"]], 3),
+    "PPPH factory data: mean Tsara Boost / Tsara Soft ratio, 190 x 180 x 150 cm, in 20 ft, 40 ft and 40 ft high-cube containers (0.56, 0.63, 0.65)",
+    "materials: packing_ratio (polyethylene); parameters: material_ratio_source"),
   c("Containers", "Hybrid ITNs per polyester ITN in the same container space",
-    fmt(mat[["hybrid"]], 3), "Estimate (assumed equal to polyethylene)",
-    "materials: packing_ratio (hybrid)"),
-  c("Containers", "Effect of ITN size on ITNs per container",
-    sprintf("Inversely proportional to netting area (four walls plus roof), relative to %s cm", p$capacity_reference_size),
-    "Red Cross catalogue: three rectangular net sizes in a 20 ft container fit within 1.5%",
-    "parameters: use_size_capacity_scaling, capacity_reference_size"),
+    fmt(rat$ratio[["hybrid"]], 3),
+    "PPPH factory data: mean Tsara Plus / Tsara Soft ratio over 6 pairs (two sizes, three container types)",
+    "materials: packing_ratio (hybrid); parameters: material_ratio_source"),
   c("Containers", "Material of the historical ITNs",
     paste(sprintf("%s: %s", sub("^ITN-[^:]*: ", "", hp$original_product), hp$material), collapse = "; "),
     "Author review of product specifications", "historical_products: material"),

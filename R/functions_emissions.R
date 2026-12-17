@@ -22,24 +22,17 @@ read_parameters <- function(path = INPUTS) {
     num <- suppressWarnings(as.numeric(v))
     if (!is.na(num)) num else v
   })
-  par <- setNames(vals, p$name)
-  if (isTRUE(par$estimate_container_capacity)) {
-    est <- estimate_container_capacity(path, par)
-    par$container_20ft_capacity_nets <- est$capacity_20ft
-    par$container_40ft_capacity_nets <- est$capacity_40ft
-  }
-  par
+  setNames(vals, p$name)
 }
 
 #' Read the `materials` sheet. A packing_ratio of "estimated" is replaced by
-#' the mean polyethylene/polyester ratio from same-source, same-container
-#' pairs in `container_capacity_data`.
+#' that material's ratio to polyester from material_ratios() (PPPH pairs).
 read_materials <- function(path = INPUTS) {
   m <- read_excel(path, sheet = "materials", col_types = "text")
   est <- tolower(m$packing_ratio) == "estimated"
   if (any(est)) {
-    pe <- estimate_container_capacity(path, read_parameters(path))$polyethylene_ratio
-    m$packing_ratio[est] <- pe
+    r <- material_ratios(path, read_parameters(path))$ratio
+    m$packing_ratio[est] <- r[m$material[est]]
   }
   m$packing_ratio_estimated <- est
   m$packing_ratio <- as.numeric(m$packing_ratio)
@@ -79,9 +72,9 @@ read_inputs <- function(path = INPUTS) {
 #' containers, then one last container for the remainder: 20-ft if it fits,
 #' otherwise a part-filled 40-ft. Capacities scale with the material's packing
 #' ratio (nets of that material per reference net volume).
-container_plan <- function(nets, packing_ratio, par) {
-  cap20 <- floor(par$container_20ft_capacity_nets * packing_ratio)
-  cap40 <- floor(par$container_40ft_capacity_nets * packing_ratio)
+container_plan <- function(nets, cap20, cap40, par) {
+  cap20 <- floor(cap20)
+  cap40 <- floor(cap40)
   n40_full  <- floor(nets / cap40)
   remainder <- nets - n40_full * cap40
   last_20ft <- remainder > 0 & remainder <= cap20
@@ -96,12 +89,18 @@ container_plan <- function(nets, packing_ratio, par) {
 
 #' Cargo weight in tonnes: nets, bale packaging and (optional) individual bags,
 #' plus empty-container (tare) weight as a min/max range.
+#' bale_weight_kg: measured weight of a bale of individually bagged nets
+#' (PPPH), or NA. Where given, it replaces net + bag + bale packaging; bulk
+#' packing (no bags) removes the bags' weight. Where NA, the weight is built
+#' up from net_weight_kg, individual_bag_kg and bale_packaging_kg.
 cargo_weight <- function(nets, net_weight_kg, n_40ft, n_20ft, par,
-                         packaging = "baled") {
+                         packaging = "baled", bale_weight_kg = NA_real_) {
   bales     <- ceiling(nets / par$nets_per_bale)
   bag_kg    <- if (packaging == "bagged") par$individual_bag_kg else 0
-  product_t <- (nets * (net_weight_kg + bag_kg) +
-                bales * par$bale_packaging_kg) / 1000
+  built_up  <- nets * (net_weight_kg + bag_kg) + bales * par$bale_packaging_kg
+  measured  <- nets * (bale_weight_kg / par$nets_per_bale -
+                         (par$individual_bag_kg - bag_kg))
+  product_t <- ifelse(is.na(bale_weight_kg), built_up, measured) / 1000
   tibble(
     product_weight_t   = product_t,
     total_weight_min_t = product_t + n_40ft * par$container_40ft_tare_min_t +
@@ -158,83 +157,79 @@ road_tkm_emissions <- function(land_km, weight_t, par) {
 }
 
 ## ---------------------------------------------------------------------------
-## Net size and container capacity
+## Container capacity
 ## ---------------------------------------------------------------------------
+## Loads come from `container_capacity_data`, prioritising the factory data
+## (capacity_source, PPPH): ITNs per 20 ft dry container (20DC) and per 40 ft
+## high-cube (40HC), by Tsara product and size, standard packing (inner bag).
 
-#' Netting area (cm^2) of a rectangular net given as "L x W x H" (cm):
-#' four walls plus the roof.
-net_area_cm2 <- function(size) {
-  d <- strsplit(gsub("\\s", "", size), "x")
-  vapply(d, function(v) {
-    v <- suppressWarnings(as.numeric(v))
-    if (length(v) != 3 || anyNA(v)) return(NA_real_)
-    2 * (v[1] + v[2]) * v[3] + v[1] * v[2]
-  }, numeric(1))
+#' Ratio of each material's load to polyester's in the same container and
+#' size: mean over same-source pairs (material_ratio_source), excluding rows
+#' the source marks as estimates and non-standard (naked) packing.
+material_ratios <- function(path = INPUTS, par) {
+  d <- read_excel(path, "container_capacity_data") %>%
+    filter(source_id == par$material_ratio_source, !estimate,
+           is.na(inner_bag) | inner_bag)
+  poly <- d %>% filter(material == "polyester") %>%
+    select(size, container_type, polyester_nets = nets_per_container)
+  pairs <- d %>% filter(material != "polyester") %>%
+    inner_join(poly, by = c("size", "container_type")) %>%
+    mutate(ratio = nets_per_container / polyester_nets)
+  r <- pairs %>% group_by(material) %>% summarise(ratio = mean(ratio), n = n(), .groups = "drop")
+  list(ratio = c(setNames(r$ratio, r$material), polyester = 1, reference = 1),
+       pairs = pairs)
 }
 
-#' Relative number of nets per container for a given size, against the
-#' reference size the base capacities refer to. Nets per container is taken as
-#' inversely proportional to netting area (Red Cross catalogue data in the
-#' `container_capacity_by_size` sheet support this; see check_size_capacity()).
-#' Sizes that cannot be parsed (e.g. the historical net) get factor 1.
-size_packing_factor <- function(size, par) {
-  if (!isTRUE(par$use_size_capacity_scaling)) return(rep(1, length(size)))
-  f <- net_area_cm2(par$capacity_reference_size) / net_area_cm2(size)
-  ifelse(is.na(f), 1, f)
+#' How many nets fit per container without individual bags, relative to
+#' bagged: parameter bulk_packing_capacity_factor (1 = same load, per PPPH).
+#' "estimated" uses the mean naked / bagged ratio over same-product,
+#' same-size, same-container pairs in the data.
+bulk_packing_factor <- function(path = INPUTS, par) {
+  if (!identical(tolower(as.character(par$bulk_packing_capacity_factor)), "estimated"))
+    return(as.numeric(par$bulk_packing_capacity_factor))
+  d <- read_excel(path, "container_capacity_data") %>%
+    filter(source_id == par$capacity_source, !is.na(inner_bag))
+  pr <- inner_join(d %>% filter(!inner_bag), d %>% filter(inner_bag),
+                   by = c("product", "size", "container_type"), suffix = c("_naked", "_bagged"))
+  if (!nrow(pr)) return(1)
+  mean(pr$nets_per_container_naked / pr$nets_per_container_bagged)
 }
 
-#' How well the inverse-area rule fits the Red Cross data (one source, three
-#' rectangular sizes, same container).
-check_size_capacity <- function(path = INPUTS) {
-  readxl::read_excel(path, "container_capacity_data") %>%
-    filter(grepl("redcross", source), shape == "rectangular") %>%
-    mutate(area_m2 = net_area_cm2(size) / 1e4,
-           nets_x_area = nets_per_container * area_m2,
-           predicted = round(mean(nets_x_area) / area_m2))
-}
-
-#' Estimate polyester nets per 20 ft DC and per 40 ft HC container, for the
-#' reference net size, from the `container_capacity_data` sheet.
-#' 1. Container conversion ratios (40HC/20DC, 40HC/40DC) come from the source
-#'    that reports all three container types for polyester (UNHCR).
-#' 2. Every polyester row flagged use_in_estimate is converted to a 40 ft HC
-#'    equivalent, and to the reference size by netting area where a size is
-#'    given.
-#' 3. Rows are averaged within each source, then across sources (one vote
-#'    per source), giving the 40 ft HC capacity; the 20 ft DC capacity is
-#'    that divided by the 40HC/20DC ratio.
-#' Also returns the polyethylene/polyester ratio from same-source pairs, for
-#' comparison with the `materials` sheet (it is not applied automatically).
-estimate_container_capacity <- function(path = INPUTS, par) {
-  d <- readxl::read_excel(path, "container_capacity_data")
-  poly <- d %>% filter(material == "polyester")
-  ref <- poly %>% filter(source_id == par$container_ratio_source) %>%
-    select(container_type, nets_per_container) %>%
-    tibble::deframe()
-  ratio <- c("40HC" = 1,
-             "40DC" = unname(ref["40HC"] / ref["40DC"]),
-             "20DC" = unname(ref["40HC"] / ref["20DC"]))
-  size_f <- function(size) {
-    f <- net_area_cm2(size) / net_area_cm2(par$capacity_reference_size)
-    ifelse(is.na(f), 1, f)
-  }
-  rows <- poly %>%
-    filter(use_in_estimate) %>%
-    mutate(hc_equivalent = nets_per_container * ratio[container_type] *
-             size_f(size))
-  by_source <- rows %>% group_by(source_id) %>%
-    summarise(hc_equivalent = mean(hc_equivalent), n_rows = n(), .groups = "drop")
-  cap40 <- mean(by_source$hc_equivalent)
-  pe <- d %>% filter(material == "polyethylene") %>%
-    inner_join(poly %>% select(source_id, container_type, poly_nets = nets_per_container),
-               by = c("source_id", "container_type")) %>%
-    mutate(pe_ratio = nets_per_container / poly_nets)
-  list(capacity_40ft = round(cap40),
-       capacity_20ft = round(cap40 / ratio["20DC"]),
-       container_ratios = ratio,
-       rows = rows, by_source = by_source,
-       polyethylene_pairs = pe,
-       polyethylene_ratio = mean(pe$pe_ratio))
+#' ITNs per 20 ft DC (cap20) and per 40 ft HC (cap40) for each row of `sc`
+#' (needs product, size, material, packing_ratio).
+#' 1. The source reports this product and size: use it directly.
+#' 2. Otherwise: polyester (Tsara Soft) load at this size x the material ratio.
+#'    Sizes the source does not report (e.g. the historical net) use
+#'    capacity_reference_size.
+container_capacities <- function(sc, par, path = INPUTS, packaging = "baled") {
+  all <- read_excel(path, "container_capacity_data") %>%
+    filter(source_id == par$capacity_source)
+  d <- all %>%
+    filter(container_type %in% c("20DC", "40HC"), is.na(inner_bag) | inner_bag) %>%
+    select(product, material, size, container_type, nets_per_container)
+  bale <- all %>% filter(is.na(inner_bag) | inner_bag, !is.na(bale_weight_kg)) %>%
+    distinct(product, size, bale_weight_kg)
+  # The factory loads are for individually bagged nets; bulk packing fits more.
+  pack_f <- if (packaging == "baled") bulk_packing_factor(path, par) else 1
+  wide <- function(x) x %>%
+    tidyr::pivot_wider(names_from = container_type, values_from = nets_per_container)
+  direct <- d %>% select(-material) %>% wide() %>%
+    rename(direct20 = `20DC`, direct40 = `40HC`)
+  base <- d %>% filter(material == "polyester") %>% select(-product, -material) %>% wide() %>%
+    rename(base20 = `20DC`, base40 = `40HC`)
+  if (!par$capacity_reference_size %in% base$size)
+    stop("capacity_reference_size has no polyester load in ", par$capacity_source)
+  sc %>%
+    mutate(capacity_size = ifelse(size %in% base$size, size, par$capacity_reference_size)) %>%
+    left_join(base, by = c("capacity_size" = "size")) %>%
+    left_join(direct, by = c("product", "size")) %>%
+    left_join(bale, by = c("product", "size")) %>%
+    mutate(cap20 = coalesce(direct20, base20 * packing_ratio) * pack_f,
+           cap40 = coalesce(direct40, base40 * packing_ratio) * pack_f,
+           capacity_basis = ifelse(!is.na(direct40), paste(par$capacity_source, "direct"),
+                                   paste0(par$capacity_source, " polyester at ", capacity_size,
+                                          " x ", material, " ratio"))) %>%
+    select(-base20, -base40, -direct20, -direct40)
 }
 
 ## ---------------------------------------------------------------------------
@@ -260,14 +255,11 @@ delivery_emissions <- function(routes, products, materials, par,
     left_join(materials %>% select(material, packing_ratio), by = "material")
   if (any(is.na(sc$packing_ratio)))
     stop("Every material needs a row in the `materials` sheet (check original_material in routes).")
-  # Bigger nets -> fewer per container. The size factor applies equally to
-  # every material; the material ratio and size factor multiply.
-  sc <- sc %>%
-    mutate(size_factor = size_packing_factor(size, par),
-           packing_ratio = packing_ratio * size_factor)
+  sc <- container_capacities(sc, par, packaging = packaging)
 
-  plan <- container_plan(sc$nets_ordered, sc$packing_ratio, par)
-  wt   <- cargo_weight(sc$nets_ordered, sc$net_weight_kg, plan$n_40ft, plan$n_20ft, par, packaging)
+  plan <- container_plan(sc$nets_ordered, sc$cap20, sc$cap40, par)
+  wt   <- cargo_weight(sc$nets_ordered, sc$net_weight_kg, plan$n_40ft, plan$n_20ft, par,
+                       packaging, sc$bale_weight_kg)
   sea  <- sea_emissions(sc$sea_nm, plan$teu, sc$intra_africa_sea, par, use_intra_africa)
   fuel <- road_fuel_emissions(sc$land_km, plan$n_trucks, par)
   tkm  <- road_tkm_emissions(sc$land_km, wt$total_weight_max_t, par)
