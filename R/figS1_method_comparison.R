@@ -18,8 +18,10 @@ line_dat <- bind_rows(
             upper = pmax(Road_fuel, Road_weight), mode = "Road"),
   transmute(dp, distance = sea_km, lower = pmin(ship_freightos, ship_CCWG),
             upper = pmax(ship_freightos, ship_CCWG), mode = "Ship"))
-cut_km <- par$figS1_max_shipping_km
-box_dat <- dp %>% filter(sea_km < cut_km) %>%
+## figS1_max_shipping_km = "none" (or blank) keeps every journey in Panel B
+cut_km <- suppressWarnings(as.numeric(par$figS1_max_shipping_km))
+if (length(cut_km) == 0 || is.na(cut_km)) cut_km <- Inf
+box_dat <- dp %>% filter(sea_km <= cut_km) %>%
   select(Freightos = ship_freightos, CCWG = ship_CCWG, Fuel = Road_fuel, `Tonne-km` = Road_weight) %>%
   pivot_longer(everything(), names_to = "Method", values_to = "Emissions")
 
@@ -29,9 +31,10 @@ fills <- c(Freightos = "#E69F00", CCWG = "#E69F00", Fuel = "#0072B2", `Tonne-km`
 p1 <- ggplot(line_dat, aes(distance, colour = mode)) +
   geom_linerange(aes(ymin = lower, ymax = upper), linewidth = 0.6, alpha = 0.9) +
   scale_colour_manual(values = cols) +
-  geom_vline(xintercept = cut_km, linetype = "dashed", colour = "grey40") +
-  annotate("text", x = cut_km, y = Inf, vjust = 1.5, hjust = -0.05, size = 3.5, colour = "grey30",
-           label = "Maximum shipping distance\nfor Panel B comparison") +
+  (if (is.finite(cut_km)) list(
+    geom_vline(xintercept = cut_km, linetype = "dashed", colour = "grey40"),
+    annotate("text", x = cut_km, y = Inf, vjust = 1.5, hjust = -0.05, size = 3.5, colour = "grey30",
+             label = "Maximum shipping distance\nfor Panel B comparison"))) +
   labs(x = "Total distance covered for delivery (km)", y = expression(kg~CO[2]*"e per ITN"), colour = NULL) +
   theme_classic(base_size = 13) +
   theme(legend.position = c(0.88, 0.88), axis.title = element_text(face = "bold"))
