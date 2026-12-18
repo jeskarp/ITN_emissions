@@ -132,7 +132,8 @@ rows <- list(
     "Conservative: Freightos sea + tonne-km road (less conservative CCWG sea + fuel road in the supplement)",
     "Author decision: report the higher estimate in the main text", P("main_transport_method")),
   c("Summaries", "Central estimate and bounds per ITN class",
-    sprintf("Mean across routes; bounds = %s and %s percentiles across routes",
+    sprintf("Mean across routes; %s%% uncertainty interval = %s and %s percentiles across routes",
+            100 * (p$summary_quantile_high - p$summary_quantile_low),
             paste0(100 * p$summary_quantile_low, "th"), paste0(100 * p$summary_quantile_high, "th")),
     "Author decision", "parameters: summary_quantile_low, summary_quantile_high"),
 
